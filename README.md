@@ -5,7 +5,7 @@ Text Completions with the power of AI.
 ## Introduction
 
 Comps is a project that uses the OpenAI Completions API to provide a powerful
- autocomplete experience. It is written in Java 7, so can be easily integrated
+ autocomplete experience. It is written in Java 17, so can be easily integrated
  into your project. 
  
 The OpenAI Completions API uses a cutting-edge machine learning algorithm that
@@ -26,8 +26,8 @@ Try it out today and let me know how it helps your project!
 
 ## Instructions
 
-To get started, you need to have an [OpenAI API Key](https://platform.openai.com/account/api-keys), Java 7
+To get started, you need to have an [OpenAI API Key](https://platform.openai.com/account/api-keys), Java 17
  or later installed  on your computer and then you can run comps by using the
  command:
 
- `java -jar comps-<version>.jar`
+ `java -jar comps-<version>-FULL.jar`

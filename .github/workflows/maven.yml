@@ -11,6 +11,12 @@ name: Java CI with Maven
 on:
   push:
     branches: [ "main" ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ "main" ]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -18,35 +24,73 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
+
     - name: Set up JDK 17
-      uses: actions/setup-java@v3
+      uses: actions/setup-java@v4
       with:
         java-version: '17'
         distribution: 'temurin'
         cache: maven
-    
-    - name: Cleaning Folders
-      run: mvn clean -f pom.xml
-    
-    - name: Deploy with Maven
-      run: mvn  deploy -f pom.xml
+
+    - name: Resolve application version
+      shell: bash
+      env:
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        ARTIFACT_ID=$(mvn -B -q --no-transfer-progress help:evaluate -Dexpression=project.artifactId -DforceStdout | tail -n 1 | tr -d '[:space:]')
+        POM_VERSION=$(mvn -B -q --no-transfer-progress help:evaluate -Dexpression=project.version -DforceStdout | tail -n 1 | tr -d '[:space:]')
+
+        if [[ -z "${ARTIFACT_ID}" || -z "${POM_VERSION}" ]]; then
+          echo "::error::Failed to resolve artifactId or version from pom.xml"
+          exit 1
+        fi
+
+        BASE_VERSION="${POM_VERSION%-SNAPSHOT}"
+        SHORT_SHA="${GITHUB_SHA::7}"
+
+        if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+          APP_VERSION="${GITHUB_REF_NAME#v}"
+          IS_PRERELEASE="false"
+        elif [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+          APP_VERSION="${BASE_VERSION}-pr.${PR_NUMBER}.${SHORT_SHA}"
+          IS_PRERELEASE="true"
+        elif [[ "${POM_VERSION}" == *-SNAPSHOT ]]; then
+          APP_VERSION="${BASE_VERSION}-build.${GITHUB_RUN_NUMBER}"
+          IS_PRERELEASE="true"
+        else
+          APP_VERSION="${POM_VERSION}"
+          IS_PRERELEASE="false"
+        fi
+
+        JAR_NAME="${ARTIFACT_ID}-${APP_VERSION}-FULL.jar"
+
+        echo "ARTIFACT_ID=${ARTIFACT_ID}" >> "$GITHUB_ENV"
+        echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
+        echo "JAR_NAME=${JAR_NAME}" >> "$GITHUB_ENV"
+        echo "IS_PRERELEASE=${IS_PRERELEASE}" >> "$GITHUB_ENV"
+
+        echo "Resolved version: ${APP_VERSION} (JAR: ${JAR_NAME})"
+
+    - name: Build with Maven
+      run: mvn -B clean package -f pom.xml -Drevision="${APP_VERSION}"
 
     - name: Run bash commands to prepare packaging
+      shell: bash
       run: |
-        echo "Changing directory to Target folder"
+        echo "Changing directory to target folder"
         cd target
         echo "Downloading helpers for packaging packages."
-        curl -LJO https://github.com/jhonesto/files/raw/main/comps-pkg/jar-in-jar-loader.zip
-        curl -LJO https://github.com/jhonesto/files/raw/main/comps-pkg/GEN_MANIFEST.sh
-        curl -LJO https://github.com/jhonesto/files/raw/main/comps-pkg/NORMALIZE.sh
+        curl -fsSLJO https://github.com/jhonesto/files/raw/main/comps-pkg/jar-in-jar-loader.zip
+        curl -fsSLJO https://github.com/jhonesto/files/raw/main/comps-pkg/GEN_MANIFEST.sh
+        curl -fsSLJO https://github.com/jhonesto/files/raw/main/comps-pkg/NORMALIZE.sh
         mv GEN_MANIFEST.sh NORMALIZE.sh libs/
-        echo "Unziping jar-in-jar-loader.zip"
-        unzip -d libs/ jar-in-jar-loader.zip
+        echo "Unzipping jar-in-jar-loader.zip"
+        unzip -oq -d libs/ jar-in-jar-loader.zip
         echo "Copying com directory to libs folder"
         cp -r classes/com/ libs/
         echo "Create META-INF directory"
-        mkdir libs/META-INF
+        mkdir -p libs/META-INF
         echo "Creating MANIFEST.MF"
         cd libs
         MAIN_CLASS=org.eclipse.jdt.internal.jarinjarloader.JarRsrcLoader CLASS_PATH=. RSRC_CLASS_PATH=$(echo *.jar) RSRC_MAIN_CLASS=com.comps.text.Client sh GEN_MANIFEST.sh
@@ -55,15 +99,25 @@ jobs:
         echo "Moving MANIFEST.MF to META-INF folder"
         mv MANIFEST.MF.new META-INF/MANIFEST.MF
         echo "Removing Helpers and Old MANIFEST"
-        rm MANIFEST.MF NORMALIZE.sh GEN_MANIFEST.sh
-        echo "Creating a jar file"
-        jar cvfm comps-0.0.1-FULL.jar META-INF/MANIFEST.MF .
-    
-    - uses: xresloader/upload-to-github-release@v1
+        rm -f MANIFEST.MF NORMALIZE.sh GEN_MANIFEST.sh
+        echo "Creating JAR file: ${JAR_NAME}"
+        jar cvfm "../${JAR_NAME}" META-INF/MANIFEST.MF .
+
+    - name: Upload JAR artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ env.ARTIFACT_ID }}-${{ env.APP_VERSION }}
+        path: ${{ github.workspace }}/target/${{ env.JAR_NAME }}
+        if-no-files-found: error
+
+    - name: Publish GitHub Release
+      if: github.event_name == 'push'
+      uses: xresloader/upload-to-github-release@v1
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       with:
-        file: "${{ github.workspace }}/target/libs/comps*.jar"
-        #release_id: ${{ steps.create_release.outputs.id }}
-        #tags: true
+        file: "${{ github.workspace }}/target/${{ env.JAR_NAME }}"
+        tag_name: "v${{ env.APP_VERSION }}"
+        overwrite: true
         draft: false
+        prerelease: ${{ env.IS_PRERELEASE == 'true' }}
